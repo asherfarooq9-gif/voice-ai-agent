@@ -1,0 +1,4 @@
+# Real-provider SDKs (UNTESTED against live APIs). faster-whisper is also needed for
+# VOICE_STT_PROVIDER=faster_whisper but was NOT installed or run here; install it yourself.
+anthropic==2.23.0
+openai==3.74.1

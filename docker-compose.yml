@@ -1,0 +1,20 @@
+services:
+  voice-agent:
+    build: .
+    ports:
+      - "127.0.0.1:8000:8000" # loopback only; put TLS + auth in front before exposing
+    environment:
+      # The container binds 0.0.0.0, so the CLI requires a token. Set it in .env.
+      VOICE_WS_AUTH_TOKEN: ${VOICE_WS_AUTH_TOKEN:?set VOICE_WS_AUTH_TOKEN in .env}
+    volumes:
+      - calendar-data:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  calendar-data:

@@ -1,1 +1,19 @@
-# Runtime pins (installed and tested with Python 3.13). Real-provider SDKs are in requirements-real.txt.
+# Runtime pins, resolved from pyproject.toml on Python 3.13 (uv pip install . && uv pip freeze)
+annotated-doc==0.0.7
+annotated-types==0.8.0
+anyio==4.16.0
+click==8.5.1
+fastapi==0.168.3
+h11==0.16.0
+idna==3.22
+opentelemetry-api==1.46.2
+pydantic==2.14.4
+pydantic-core==2.50.5
+pydantic-settings==2.16.4
+python-dotenv==1.2.4
+starlette==1.11.2
+typing-extensions==4.16.0
+typing-inspection==0.4.5
+tzdata==2026.6
+uvicorn==0.58.0
+websockets==17.4

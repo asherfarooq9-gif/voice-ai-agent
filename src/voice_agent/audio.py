@@ -83,7 +83,7 @@ def silence(seconds: float) -> bytes:
 
 def noise(seconds: float, amplitude: float = 0.3, seed: int = 0) -> bytes:
     """Seeded white noise (deterministic)."""
-    rng = random.Random(seed)  # noqa: S311 - test signal, not security
+    rng = random.Random(seed)  # noqa: S311  # nosec B311 - test signal, not security
     n = int(SAMPLE_RATE * seconds)
     peak = amplitude * INT16_MAX
     return samples_to_bytes([rng.uniform(-peak, peak) for _ in range(n)])
