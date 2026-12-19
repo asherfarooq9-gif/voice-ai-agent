@@ -1,0 +1,1 @@
+# Runtime pins (installed and tested with Python 3.13). Real-provider SDKs are in requirements-real.txt.
