@@ -257,3 +257,19 @@ def test_no_secrets_in_env_example() -> None:
     for line in path.read_text(encoding="utf-8").splitlines():
         if "KEY" in line or "TOKEN" in line:
             assert line.split("=", 1)[1].split("#")[0].strip() == ""
+
+
+def test_browser_origin_rejected_unless_allowed() -> None:
+    with app_client() as c:
+        with (
+            pytest.raises(WebSocketDisconnect),
+            c.websocket_connect("/ws/voice", headers={"Origin": "https://evil.example"}),
+        ):
+            pass
+        connect_started(c)  # no Origin header: non-browser client is fine
+    with app_client(ws_allowed_origins=["https://app.example"]) as c:
+        sock = _OPEN.enter_context(
+            c.websocket_connect("/ws/voice", headers={"Origin": "https://app.example"})
+        )
+        sock.send_json(START)
+        assert sock.receive_json() == {"type": "ready"}

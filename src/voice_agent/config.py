@@ -33,6 +33,9 @@ class Settings(BaseSettings):
 
     # --- WebSocket hardening
     ws_auth_token: SecretStr = SecretStr("")
+    # Browsers always send Origin; any web page could otherwise drive a localhost socket
+    # (cross-site WebSocket hijacking). Non-browser clients send no Origin and are allowed.
+    ws_allowed_origins: list[str] = Field(default_factory=list)
     max_sessions: int = Field(default=8, ge=1, le=1000)
     max_frame_bytes: int = Field(default=16_384, ge=640)  # 512 ms of audio per message
     max_text_bytes: int = Field(default=4_096, ge=64)

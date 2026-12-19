@@ -132,8 +132,9 @@ class ToolExecutor:
             result = {"status": "error", "message": str(exc)}
         except ValueError as exc:
             result = {"status": "error", "message": f"bad arguments: {exc}"}
-        except Exception:  # defensive: never leak internals to the model or caller
-            log.exception("tool failed name=%s", call.name)
+        except Exception as exc:  # defensive: never leak internals to the model or caller
+            # type name only: tracebacks could carry caller-supplied argument text
+            log_kv(log, logging.ERROR, "tool_crashed", error=type(exc).__name__)
             result = {"status": "error", "message": "internal error"}
         log_kv(log, logging.INFO, "tool_call", name=call.name, status=result["status"])
         return json.dumps(result)

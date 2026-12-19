@@ -140,3 +140,16 @@ def test_calendar_error_messages_pass_through(env: tuple[Calendar, ToolExecutor]
         env[1], "check_availability", {"start_local": "2026-03-14T10:00", "duration_min": 30}, 1
     )
     assert out["status"] == "error" and "weekdays" in out["message"]
+
+
+def test_unexpected_crash_is_masked(
+    env: tuple[Calendar, ToolExecutor], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cal, ex = env
+
+    def boom(*a: Any, **k: Any) -> None:
+        raise RuntimeError("secret 4158675310")
+
+    monkeypatch.setattr(cal, "check", boom)
+    out = run(ex, "check_availability", {"start_local": "2026-03-10T10:00", "duration_min": 30}, 1)
+    assert out == {"status": "error", "message": "internal error"}

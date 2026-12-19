@@ -102,6 +102,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.websocket("/ws/voice")
     async def voice(ws: WebSocket) -> None:
+        origin = ws.headers.get("origin")
+        if origin is not None and origin not in cfg.ws_allowed_origins:
+            log_kv(log, logging.WARNING, "ws_origin_rejected")
+            await ws.close(code=CLOSE_POLICY)
+            return
         if active["n"] >= cfg.max_sessions:
             await ws.close(code=CLOSE_TRY_LATER)
             return
