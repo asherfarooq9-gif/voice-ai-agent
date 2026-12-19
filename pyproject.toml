@@ -51,7 +51,7 @@ files = ["src"]
 plugins = []
 
 [[tool.mypy.overrides]]
-module = ["faster_whisper.*"]
+module = ["faster_whisper.*", "numpy.*"]
 ignore_missing_imports = true
 
 [tool.bandit]

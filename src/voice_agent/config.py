@@ -18,7 +18,10 @@ class Settings(BaseSettings):
     llm_provider: Literal["fake", "anthropic", "openai"] = "fake"
     tts_provider: Literal["fake", "openai"] = "fake"
     llm_model: str = ""
-    stt_model: str = "base.en"
+    stt_model: str = "base.en"  # faster-whisper model size
+    openai_stt_model: str = "whisper-1"
+    openai_tts_model: str = "gpt-4o-mini-tts"
+    openai_tts_voice: str = "alloy"
 
     anthropic_api_key: SecretStr = Field(
         default=SecretStr(""), validation_alias="ANTHROPIC_API_KEY"
