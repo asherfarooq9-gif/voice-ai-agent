@@ -38,11 +38,28 @@ def test_tool_call_never_orphaned() -> None:
                 assert mem.messages[j - 1].tool_calls
 
 
-def test_single_oversized_message_truncated_within_budget() -> None:
+def test_oversized_assistant_text_truncated_within_budget() -> None:
     mem = ConversationMemory("sys", budget_tokens=200)
-    mem.add(Message("user", "x" * 100_000))
+    mem.add(Message("user", "hi"))
+    mem.add(Message("assistant", "x" * 100_000))
     assert mem.used_tokens() <= 200
-    assert mem.messages[0].content.endswith("[truncated]")
+    assert mem.messages[-1].content.endswith("[truncated]")
+    assert mem.messages[0].content == "hi"
+
+
+def test_oversized_user_turn_is_dropped_whole_not_cut_mid_delimiter() -> None:
+    mem = ConversationMemory("sys", budget_tokens=200)
+    mem.add(Message("user", "<caller_speech>" + "x" * 100_000 + "</caller_speech>"))
+    assert mem.used_tokens() <= 200
+    assert all("</caller_speech>" in m.content for m in mem.messages if m.role == "user")
+
+
+def test_annotate_last_assistant() -> None:
+    mem = ConversationMemory("sys", budget_tokens=200)
+    mem.add(Message("user", "q"))
+    mem.add(Message("assistant", "a"))
+    mem.annotate_last_assistant(" [cut]")
+    assert mem.messages[-1].content == "a [cut]"
 
 
 def test_budget_smaller_than_system_prompt_rejected() -> None:

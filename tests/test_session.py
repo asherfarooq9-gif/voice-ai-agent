@@ -254,3 +254,21 @@ async def test_transcripts_not_in_logs_by_default(caplog: pytest.LogCaptureFixtu
         await sess.wait_idle()
     text = " ".join(r.getMessage() for r in caplog.records)
     assert "cleaning" not in text.lower() and "Sam" not in text and "redacted" in text
+
+
+async def test_confirm_refused_when_readback_was_talked_over() -> None:
+    """Caller barges in during the read-back with 'yes': nothing is booked."""
+    out, tts = Recorder(), GatedTTS()
+    sess, cal, _ = make_session(out, tts=tts)
+    await push(sess, utterance("book"))
+    await tts.started.wait()  # read-back is being spoken
+    await push(sess, audio.tone(600, 0.8) + audio.silence(0.8))  # "yes please" over it
+    tts.release.set()
+    await sess.wait_idle()
+    assert cal.list_day("2026-01-12") == []
+    # once the read-back plays fully, a later yes works
+    await push(sess, utterance("book"))
+    await sess.wait_idle()
+    await push(sess, utterance("yes"))
+    await sess.wait_idle()
+    assert len(cal.list_day("2026-01-12")) == 1

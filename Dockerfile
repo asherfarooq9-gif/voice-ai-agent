@@ -3,8 +3,12 @@ FROM python:3.13-slim
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1
 
 WORKDIR /app
-COPY requirements.txt pyproject.toml ./
+COPY requirements.txt requirements-real.txt pyproject.toml ./
 RUN pip install -r requirements.txt
+# Optional: docker build --build-arg WITH_REAL_PROVIDERS=1 . (UNTESTED; faster-whisper is not
+# included, add it yourself if you want local STT)
+ARG WITH_REAL_PROVIDERS=0
+RUN if [ "$WITH_REAL_PROVIDERS" = "1" ]; then pip install -r requirements-real.txt; fi
 COPY src ./src
 RUN pip install --no-deps .
 

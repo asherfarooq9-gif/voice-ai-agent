@@ -129,6 +129,8 @@ def test_factory_builds_fakes_and_validates_config(monkeypatch: pytest.MonkeyPat
         Settings(_env_file=None, llm_provider="anthropic")  # type: ignore[call-arg]
     with pytest.raises(ValueError):
         Settings(_env_file=None, business_tz="Mars/Base")  # type: ignore[call-arg]
+    with pytest.raises(ValueError, match="memory_token_budget"):
+        Settings(_env_file=None, memory_token_budget=300)  # type: ignore[call-arg]
     with pytest.raises(ValueError):
         Settings(_env_file=None, open_hour=18, close_hour=9)  # type: ignore[call-arg]
     monkeypatch.setenv("OPENAI_API_KEY", "sk-secret-123")

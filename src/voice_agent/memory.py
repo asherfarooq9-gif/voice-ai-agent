@@ -81,18 +81,21 @@ class ConversationMemory:
             return
 
     def _truncate_last(self) -> None:
-        """One turn left and still too big: shrink message text, else drop the turn.
+        """One turn left and still too big: shrink plain assistant text, else drop the turn.
 
-        Dropping the whole turn (never a single message) keeps tool calls paired
-        with their results.
+        User text (which carries the untrusted-data delimiters) and tool JSON are never
+        cut mid-way, and dropping the whole turn keeps tool calls paired with results.
+        Settings validation guarantees headroom so this is a last resort.
         """
-        for idx in sorted(range(len(self._messages)), key=lambda i: -self._messages[i].tokens()):
+        plain = [
+            i for i, m in enumerate(self._messages) if m.role == "assistant" and not m.tool_calls
+        ]
+        for idx in sorted(plain, key=lambda i: -self._messages[i].tokens()):
             overflow = self.used_tokens() - self.budget
             if overflow <= 0:
                 return
             msg = self._messages[idx]
             keep = max(len(msg.content) - overflow * 4 - 16, 0)
-            if keep < len(msg.content):
-                self._messages[idx] = replace(msg, content=msg.content[:keep] + " [truncated]")
+            self._messages[idx] = replace(msg, content=msg.content[:keep] + " [truncated]")
         if self.used_tokens() > self.budget:
             self._messages.clear()

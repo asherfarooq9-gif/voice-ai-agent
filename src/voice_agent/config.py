@@ -8,6 +8,11 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from voice_agent.memory import estimate_tokens
+from voice_agent.prompts import SYSTEM_PROMPT
+
+MIN_TURN_HEADROOM_TOKENS = 600  # room for one user turn plus tool rounds
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
@@ -75,6 +80,9 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _check(self) -> Settings:
+        floor = estimate_tokens(SYSTEM_PROMPT) + MIN_TURN_HEADROOM_TOKENS
+        if self.memory_token_budget < floor:
+            raise ValueError(f"memory_token_budget must be at least {floor} (prompt + headroom)")
         if self.open_hour >= self.close_hour:
             raise ValueError("open_hour must be before close_hour")
         if self.llm_provider != "fake" and not self.llm_model:

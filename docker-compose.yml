@@ -3,6 +3,9 @@ services:
     build: .
     ports:
       - "127.0.0.1:8000:8000" # loopback only; put TLS + auth in front before exposing
+    env_file:
+      - path: .env # provider selection and API keys (see .env.example); optional
+        required: false
     environment:
       # The container binds 0.0.0.0, so the CLI requires a token. Set it in .env.
       VOICE_WS_AUTH_TOKEN: ${VOICE_WS_AUTH_TOKEN:?set VOICE_WS_AUTH_TOKEN in .env}

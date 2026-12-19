@@ -28,23 +28,32 @@ MAX_STR = 80
 _YES = frozenset(
     {"yes", "yeah", "yep", "yup", "confirm", "confirmed", "correct", "sure", "ok", "okay"}
 )
-_YES_PHRASES = ("go ahead", "that works", "sounds good", "that is correct", "that's correct")
-_NO = frozenset(
-    {"no", "nope", "not", "dont", "don't", "cancel", "wait", "stop", "never", "instead", "change"}
-)
+# Allowlist, not denylist: EVERY word must be a yes-word or harmless filler. "are you sure?",
+# "ok so what time was that" or "yes but make it four" contain other words and are refused.
+_FILLER = frozenset(
+    {
+        "please", "thanks", "thank", "that", "that's", "thats", "is", "works", "work", "sounds",
+        "good", "great", "perfect", "go", "ahead", "right", "it", "book", "absolutely",
+        "definitely", "do", "and", "all",
+    }
+)  # fmt: skip
 
 
 def is_affirmation(utterance: str) -> bool:
-    """Strict yes-detector: short, contains a yes, contains no negation. Fails closed."""
+    """Strict yes-detector: short, no question mark, only yes/filler words. Fails closed."""
+    if "?" in utterance:
+        return False
     text = utterance.lower().replace("’", "'")
     words = ["".join(c for c in w if c.isalpha() or c == "'") for w in text.split()]
     words = [w for w in words if w]
-    if not words or len(words) > 10:
+    if not words or len(words) > 6:
         return False
-    if any(w in _NO for w in words):
+    if not all(w in _YES or w in _FILLER for w in words):
         return False
-    joined = " ".join(words)
-    return any(w in _YES for w in words) or any(p in joined for p in _YES_PHRASES)
+    return any(w in _YES for w in words) or " ".join(words) in _PHRASES
+
+
+_PHRASES = frozenset({"go ahead", "that works", "sounds good", "book it", "do it", "that is right"})
 
 
 def _str_prop(desc: str) -> dict[str, Any]:
@@ -124,10 +133,12 @@ class ToolExecutor:
         self._cal = calendar
         self._pending: dict[str, Pending] = {}
 
-    def execute(self, call: ToolCall, *, turn_no: int, latest_utterance: str) -> str:
+    def execute(
+        self, call: ToolCall, *, turn_no: int, latest_utterance: str, readback_heard: bool = True
+    ) -> str:
         try:
             args = self._validate(call)
-            result = self._dispatch(call.name, args, turn_no, latest_utterance)
+            result = self._dispatch(call.name, args, turn_no, latest_utterance, readback_heard)
         except CalendarError as exc:
             result = {"status": "error", "message": str(exc)}
         except ValueError as exc:
@@ -156,7 +167,9 @@ class ToolExecutor:
                 raise ValueError(f"{k} must be a short string")
         return dict(args)
 
-    def _dispatch(self, name: str, a: dict[str, Any], turn_no: int, latest: str) -> dict[str, Any]:
+    def _dispatch(
+        self, name: str, a: dict[str, Any], turn_no: int, latest: str, heard: bool
+    ) -> dict[str, Any]:
         if name == "check_availability":
             slot = self._cal.make_slot(a["start_local"], a["duration_min"], a.get("timezone"))
             clash = self._cal.check(slot)
@@ -170,12 +183,12 @@ class ToolExecutor:
             summary = f"{a['title']} for {a['customer_name']} on {self._cal.describe(slot)}"
             return {"status": "awaiting_confirmation", "pending_id": pid, "summary": summary}
         if name == "confirm_booking":
-            return self._confirm(a["pending_id"], turn_no, latest)
+            return self._confirm(a["pending_id"], turn_no, latest, heard)
         day = self._cal.list_day(a["date"])
         times = [x.start_utc.astimezone(self._cal.business_zone).strftime("%H:%M") for x in day]
         return {"status": "ok", "booked_start_times": times}
 
-    def _confirm(self, pid: str, turn_no: int, latest: str) -> dict[str, Any]:
+    def _confirm(self, pid: str, turn_no: int, latest: str, heard: bool) -> dict[str, Any]:
         p = self._pending.get(pid)
         if p is None:
             return {"status": "refused", "reason": "no such pending booking; propose first"}
@@ -184,6 +197,11 @@ class ToolExecutor:
         if turn_no - p.turn_no > PENDING_TTL_TURNS:
             self._pending.clear()
             return {"status": "refused", "reason": "proposal expired; propose again"}
+        if not heard:
+            return {
+                "status": "refused",
+                "reason": "the caller interrupted the read-back; read the details again first",
+            }
         if not is_affirmation(latest):
             return {"status": "refused", "reason": "the caller did not clearly say yes"}
         self._pending.clear()  # single use, consumed before the write

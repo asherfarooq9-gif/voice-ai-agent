@@ -49,6 +49,7 @@ CLOSE_TOO_BIG = 1009
 CLOSE_TRY_LATER = 1013
 START_TIMEOUT_S = 5.0
 POLL_S = 1.0
+STOP_DRAIN_S = 10.0
 MAX_WEBHOOK_BODY = 16_384
 MIN_FRAME_BYTES = 160  # 5 ms; real clients send 20 ms. Tiny frames are a slow-drip signal.
 
@@ -111,19 +112,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await ws.close(code=CLOSE_TRY_LATER)
             return
         active["n"] += 1
-        await ws.accept()
         session: VoiceSession | None = None
+        out = _WSOutput(ws)
         try:
+            await ws.accept()
             await _handshake(ws, cfg)
             clock = MonotonicClock() if shared else SimulatedClock()
             providers = shared or build_providers(cfg, clock)
-            session = VoiceSession(cfg, providers, calendar, clock, _WSOutput(ws))
-            await _receive_loop(ws, cfg, session)
+            session = VoiceSession(cfg, providers, calendar, clock, out)
+            await _receive_loop(ws, out, cfg, session)
+            await ws.close(code=CLOSE_NORMAL)
         except _Violation as v:
             log_kv(log, logging.WARNING, "ws_violation", code=v.code, reason=v.reason)
-            await _reject(ws, v)
-        except (WebSocketDisconnect, RuntimeError):
-            pass  # client went away
+            if session is not None:
+                await session.aclose()  # stop any in-flight sender before closing the socket
+            await _reject(ws, out, v)
+        except (WebSocketDisconnect, RuntimeError) as exc:
+            log_kv(log, logging.INFO, "ws_closed", error=type(exc).__name__)
         finally:
             active["n"] -= 1
             if session is not None:
@@ -164,9 +169,9 @@ async def _read_capped(request: Request, limit: int) -> bytes | None:
     return bytes(buf)
 
 
-async def _reject(ws: WebSocket, v: _Violation) -> None:
+async def _reject(ws: WebSocket, out: _WSOutput, v: _Violation) -> None:
     try:
-        await ws.send_text(json.dumps({"type": "error", "message": v.reason}))
+        await out.event({"type": "error", "message": v.reason})
         await ws.close(code=v.code)
     except (WebSocketDisconnect, RuntimeError):
         pass
@@ -204,11 +209,13 @@ def _parse_json(text: str) -> dict[str, Any]:
     return data
 
 
-async def _receive_loop(ws: WebSocket, cfg: Settings, session: VoiceSession) -> None:
+async def _receive_loop(
+    ws: WebSocket, out: _WSOutput, cfg: Settings, session: VoiceSession
+) -> None:
     started = last_msg = time.monotonic()
     limiter = RateLimiter(cfg.max_bytes_per_second, cfg.max_msgs_per_second, time.monotonic)
     errors = 0
-    await ws.send_text(json.dumps({"type": "ready"}))
+    await out.event({"type": "ready"})
     while True:
         now = time.monotonic()
         if now - started > cfg.max_session_s:
@@ -233,6 +240,7 @@ async def _receive_loop(ws: WebSocket, cfg: Settings, session: VoiceSession) -> 
                 await _on_audio(data, cfg, session)
             else:
                 if await _on_text(text or "", cfg):
+                    await _drain(session)
                     return
         except _Violation as v:
             if v.code in (CLOSE_TOO_BIG, CLOSE_UNSUPPORTED):
@@ -240,8 +248,17 @@ async def _receive_loop(ws: WebSocket, cfg: Settings, session: VoiceSession) -> 
             errors += 1
             if errors > cfg.max_protocol_errors:
                 raise _Violation(CLOSE_POLICY, "too many protocol errors") from None
-            await ws.send_text(json.dumps({"type": "error", "message": v.reason}))
+            await out.event({"type": "error", "message": v.reason})
         await session.check_listen_deadline()
+
+
+async def _drain(session: VoiceSession) -> None:
+    """Client said stop: finish the open utterance and let the reply play (bounded)."""
+    await session.finish()
+    try:
+        await asyncio.wait_for(session.wait_idle(), timeout=STOP_DRAIN_S)
+    except TimeoutError:
+        log_kv(log, logging.WARNING, "stop_drain_timeout")
 
 
 async def _on_audio(data: bytes, cfg: Settings, session: VoiceSession) -> None:

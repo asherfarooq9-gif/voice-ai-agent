@@ -273,3 +273,27 @@ def test_browser_origin_rejected_unless_allowed() -> None:
         )
         sock.send_json(START)
         assert sock.receive_json() == {"type": "ready"}
+
+
+def test_stop_flushes_open_utterance_and_plays_reply(client: TestClient) -> None:
+    sock = connect_started(client)
+    send_pcm(sock, audio.silence(0.2) + fixture_audio("hello") + audio.silence(0.1))
+    sock.send_json({"type": "stop"})  # before the 600 ms endpoint silence elapsed
+    seen: list[str] = []
+    for _ in range(100):
+        msg = sock.receive()
+        if msg["type"] == "websocket.close":
+            break
+        if msg.get("text"):
+            seen.append(json.loads(msg["text"])["type"])
+    assert "transcript" in seen and "agent_text" in seen
+
+
+def test_accept_failure_does_not_leak_session_slot() -> None:
+    with app_client(max_sessions=1) as c:
+        for _ in range(3):  # client vanishes during the handshake
+            with c.websocket_connect("/ws/voice") as sock:
+                sock.close()
+        time.sleep(0.2)
+        assert c.get("/healthz").json()["active_sessions"] == 0
+        connect_started(c)

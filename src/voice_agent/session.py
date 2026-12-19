@@ -69,6 +69,7 @@ class VoiceSession:
         self.interruptions = 0
         self._task: asyncio.Task[None] | None = None
         self._listen_started = 0.0
+        self._last_reply_complete = True  # was the previous reply fully played out?
 
     # ------------------------------------------------------------ public API
     @property
@@ -183,7 +184,7 @@ class VoiceSession:
         self.memory.add(
             Message("user", wrap_caller_speech(transcript, self._s.max_transcript_chars))
         )
-        reply = await self._think(transcript)
+        reply = await self._think(transcript, readback_heard=self._last_reply_complete)
         if not reply.strip():
             await self._finish_silently()
             return
@@ -194,7 +195,7 @@ class VoiceSession:
         self.sm.fire(Event.NO_RESPONSE)
         await self._emit_state()
 
-    async def _think(self, transcript: str) -> str:
+    async def _think(self, transcript: str, readback_heard: bool) -> str:
         """LLM loop. Tool calls run synchronously so cancellation is safe around writes."""
         for _ in range(self._s.max_tool_rounds):
             text_parts: list[str] = []
@@ -214,11 +215,17 @@ class VoiceSession:
                 return text
             self.memory.add(Message("assistant", text, tool_calls=tuple(calls)))
             for call in calls:
-                result = self.tools.execute(call, turn_no=self.turn_no, latest_utterance=transcript)
+                result = self.tools.execute(
+                    call,
+                    turn_no=self.turn_no,
+                    latest_utterance=transcript,
+                    readback_heard=readback_heard,
+                )
                 self.memory.add(Message("tool", result, tool_call_id=call.id))
         return "Sorry, I could not complete that request."
 
     async def _speak(self, reply: str) -> None:
+        self._last_reply_complete = False
         try:
             self.sm.fire(Event.RESPONSE_READY)
             await self._emit_state()
@@ -235,5 +242,6 @@ class VoiceSession:
             raise
         # No await between the last audio send and the state change: atomic on the loop.
         self.sm.fire(Event.TTS_DONE)
+        self._last_reply_complete = True
         await self._emit_state()
         await self._out.event({"type": "latency", **self.latency.report()})
