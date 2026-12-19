@@ -63,6 +63,14 @@ class ConversationMemory:
         self._messages.append(message)
         self._enforce()
 
+    def annotate_last_assistant(self, suffix: str) -> None:
+        """Append a note to the newest assistant message (e.g. it was cut off)."""
+        if self._messages and self._messages[-1].role == "assistant":
+            self._messages[-1] = replace(
+                self._messages[-1], content=self._messages[-1].content + suffix
+            )
+            self._enforce()
+
     def _enforce(self) -> None:
         while self.used_tokens() > self.budget:
             starts = [i for i, m in enumerate(self._messages) if m.role == "user"]
