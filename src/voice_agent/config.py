@@ -54,6 +54,9 @@ class Settings(BaseSettings):
     open_hour: int = Field(default=9, ge=0, le=23)
     close_hour: int = Field(default=17, ge=1, le=24)
 
+    # --- Twilio webhook (optional): exact public URL Twilio calls, used for signatures
+    public_base_url: str = ""
+
     # --- logging / privacy
     log_level: str = "INFO"
     log_transcripts: bool = False
