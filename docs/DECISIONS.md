@@ -1,0 +1,18 @@
+# Design decisions and trade-offs
+
+Plain-language reasons, written so the owner can explain them in an interview.
+
+1. **One 16 kHz mono PCM format, rejected at the door if different.** Resampling untrusted input hides bugs and makes VAD thresholds meaningless. The cost: clients must resample; wrong rates close the socket with 1003.
+2. **Hand-written energy + ZCR VAD instead of webrtcvad/Silero.** No native build or model download, fully testable with synthetic signals, 0.1% CPU. The cost: worse on real noise. Thresholds are documented constants, not tuned claims.
+3. **Endpointing by silence length, plus hard caps.** 600 ms of silence ends a turn (a common trade between cutting people off and feeling slow); 15 s force-end bounds memory; a wall-clock listen limit stops slow-drip clients that never reach the audio cap.
+4. **One asyncio task per turn, cancelled on barge-in and awaited.** Awaiting the cancellation guarantees no stale audio after the interrupt. The final TTS→IDLE transition has no `await`, so barge-in sees either "speaking" or "idle", never a torn state. Tool calls are synchronous so cancellation cannot land between "row written" and "result remembered".
+5. **Explicit state machine with a transition table.** Illegal transitions raise instead of being ignored; a test enumerates every state×event pair. It is boring on purpose: races show up as exceptions in tests instead of odd behaviour on a call.
+6. **UTC in storage, local time only at the edges; reject DST gaps and overlaps.** Guessing for "2:30 AM on spring-forward day" would silently book the wrong hour. Rejecting makes the agent ask again. Durations are absolute minutes, and "a day" is computed from local midnights (23/25 hours on DST days).
+7. **Confirmation enforced in code, not in the prompt.** Prompts can be overridden by caller speech. `confirm_booking` needs a prior proposal, a read-back the caller actually heard, and a strict allow-list "yes". Failing closed means a false negative costs one repeated question, a false positive costs a wrong booking.
+8. **Allow-list yes-detector.** A deny-list ("no", "cancel") missed "are you sure?" and "yes but make it 4 pm" (found in review). Every word must be a yes word or harmless filler.
+9. **Hard token budget by dropping whole turns.** Tool calls must stay paired with results or providers reject the request. The estimate (`chars/4`) is conservative, not exact; settings validation guarantees headroom over the system prompt.
+10. **Fake providers with a virtual clock.** Tests are instant and deterministic. The price is that latency numbers are fiction, so the report carries `simulated: true` and a label, and real runs switch to a monotonic clock.
+11. **Fake STT = tone frequency lookup.** Lets real audio bytes flow through the real VAD with no models or recordings of people. It proves plumbing, not recognition.
+12. **Privacy by construction.** Call sites log metadata via `describe_text`; a filter scrubs phones and e-mails as a safety net using linear scans (avoids ReDoS from hostile transcripts). Exception tracebacks from tools are not logged because they could embed caller text.
+13. **Hostile-input limits on the socket.** Frame size, bytes/s and messages/s, protocol-error budget, idle and session timeouts, session cap, Origin check (browsers can otherwise hijack a localhost socket), optional shared token compared in constant time. Fail closed with specific close codes.
+14. **Twilio: verify only.** HMAC-SHA1 over URL + sorted params, constant-time compare, tested against two published vectors. The media bridge was left out rather than shipped untested.

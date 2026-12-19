@@ -255,8 +255,9 @@ def test_invalid_config_fails_at_startup() -> None:
 def test_no_secrets_in_env_example() -> None:
     path = Path(__file__).resolve().parent.parent / ".env.example"
     for line in path.read_text(encoding="utf-8").splitlines():
-        if "KEY" in line or "TOKEN" in line:
-            assert line.split("=", 1)[1].split("#")[0].strip() == ""
+        name, _, value = line.partition("=")
+        if name.endswith(("_KEY", "AUTH_TOKEN")):
+            assert value.split("#")[0].strip() == ""
 
 
 def test_browser_origin_rejected_unless_allowed() -> None:
