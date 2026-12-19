@@ -110,3 +110,13 @@ def test_webhook_body_limit(client: TestClient) -> None:
 def test_webhook_disabled_without_config() -> None:
     with TestClient(create_app(Settings(_env_file=None, db_path=":memory:"))) as c:  # type: ignore[call-arg]
         assert post(c, {"x": "1"}, "sig") == 503
+
+
+async def test_non_ascii_content_length_is_rejected_not_a_crash() -> None:
+    from types import SimpleNamespace
+    from typing import Any, cast
+
+    from voice_agent.app import _read_capped
+
+    fake = cast(Any, SimpleNamespace(headers={"content-length": "\u00b2"}))
+    assert await _read_capped(fake, 100) is None

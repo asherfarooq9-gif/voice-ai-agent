@@ -129,11 +129,13 @@ def test_factory_builds_fakes_and_validates_config(monkeypatch: pytest.MonkeyPat
         Settings(_env_file=None, llm_provider="anthropic")  # type: ignore[call-arg]
     with pytest.raises(ValueError):
         Settings(_env_file=None, business_tz="Mars/Base")  # type: ignore[call-arg]
+    with pytest.raises(ValueError, match="AUTH_TOKEN"):
+        Settings(_env_file=None, tts_provider="openai", openai_api_key="k")  # type: ignore[call-arg]
     with pytest.raises(ValueError, match="memory_token_budget"):
         Settings(_env_file=None, memory_token_budget=300)  # type: ignore[call-arg]
     with pytest.raises(ValueError):
         Settings(_env_file=None, open_hour=18, close_hour=9)  # type: ignore[call-arg]
     monkeypatch.setenv("OPENAI_API_KEY", "sk-secret-123")
-    s = Settings(_env_file=None, tts_provider="openai")  # type: ignore[call-arg]
+    s = Settings(_env_file=None, tts_provider="openai", ws_auth_token="t")  # type: ignore[call-arg]
     assert s.openai_api_key.get_secret_value() == "sk-secret-123"
     assert "sk-secret-123" not in repr(s)  # SecretStr masks it

@@ -272,3 +272,45 @@ async def test_confirm_refused_when_readback_was_talked_over() -> None:
     await push(sess, utterance("yes"))
     await sess.wait_idle()
     assert len(cal.list_day("2026-01-12")) == 1
+
+
+async def test_stalled_stt_times_out_and_session_recovers() -> None:
+    out = Recorder()
+
+    class Stuck:
+        async def transcribe(self, pcm: bytes) -> str:
+            await asyncio.Event().wait()
+            return ""
+
+    settings = Settings(_env_file=None, stage_timeout_s=0.05)  # type: ignore[call-arg]
+    sess, _, _ = make_session(out, stt=Stuck(), settings=settings)
+    await push(sess, utterance("hello"))
+    await sess.wait_idle()
+    assert "error" in out.types() and sess.state is State.IDLE
+
+
+async def test_barge_in_during_thinking_after_propose_cannot_confirm() -> None:
+    """Review finding: read-back never spoken because the caller cut in while thinking."""
+    out, llm_gate = Recorder(), asyncio.Event()
+    sess, cal, clock = make_session(out)
+    inner = sess._p.llm
+
+    class SlowSecondRound:
+        calls = 0
+
+        async def stream(
+            self, system: str, messages: list[Message], tools: list[dict[str, Any]]
+        ) -> Any:
+            SlowSecondRound.calls += 1
+            if SlowSecondRound.calls == 2:  # after propose_booking ran, before any speech
+                llm_gate.set()
+                await asyncio.Event().wait()
+            async for c in inner.stream(system, messages, tools):
+                yield c
+
+    sess._p = type(sess._p)(sess._p.stt, SlowSecondRound(), sess._p.tts)
+    await push(sess, utterance("book"))
+    await llm_gate.wait()
+    await push(sess, utterance("yes"))  # barges in, then answers "yes please"
+    await sess.wait_idle()
+    assert cal.list_day("2026-01-12") == []

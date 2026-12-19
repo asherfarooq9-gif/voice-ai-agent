@@ -54,6 +54,8 @@ class Settings(BaseSettings):
     # --- conversation
     memory_token_budget: int = Field(default=2_000, ge=200)
     max_transcript_chars: int = Field(default=500, ge=20)
+    max_bookings_per_session: int = Field(default=2, ge=1, le=20)
+    stage_timeout_s: float = Field(default=20.0, gt=0)  # STT and LLM stages
     max_tool_rounds: int = Field(default=4, ge=1, le=10)
 
     # --- calendar
@@ -80,6 +82,9 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _check(self) -> Settings:
+        providers = (self.stt_provider, self.llm_provider, self.tts_provider)
+        if any(p != "fake" for p in providers) and not self.ws_auth_token.get_secret_value():
+            raise ValueError("VOICE_WS_AUTH_TOKEN is required when any real provider is enabled")
         floor = estimate_tokens(SYSTEM_PROMPT) + MIN_TURN_HEADROOM_TOKENS
         if self.memory_token_budget < floor:
             raise ValueError(f"memory_token_budget must be at least {floor} (prompt + headroom)")

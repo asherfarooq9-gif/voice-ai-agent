@@ -88,7 +88,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     uses_real = any(p != "fake" for p in (cfg.stt_provider, cfg.llm_provider, cfg.tts_provider))
     shared: Providers | None = build_providers(cfg, MonotonicClock()) if uses_real else None
     calendar = Calendar(cfg.db_path, cfg.business_tz, cfg.open_hour, cfg.close_hour)
-    active = {"n": 0}
+    active = {"n": 0, "pre": 0}  # authenticated sessions / connections still handshaking
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -108,15 +108,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             log_kv(log, logging.WARNING, "ws_origin_rejected")
             await ws.close(code=CLOSE_POLICY)
             return
-        if active["n"] >= cfg.max_sessions:
+        if active["n"] >= cfg.max_sessions or active["pre"] >= cfg.max_sessions:
             await ws.close(code=CLOSE_TRY_LATER)
             return
-        active["n"] += 1
+        # Unauthenticated sockets are counted separately so they cannot starve real sessions.
+        # Per-IP connection limits belong in the reverse proxy.
+        active["pre"] += 1
+        counted_pre, counted_active = True, False
         session: VoiceSession | None = None
         out = _WSOutput(ws)
         try:
             await ws.accept()
             await _handshake(ws, cfg)
+            active["pre"] -= 1
+            counted_pre = False
+            if active["n"] >= cfg.max_sessions:
+                raise _Violation(CLOSE_TRY_LATER, "server full")
+            active["n"] += 1
+            counted_active = True
             clock = MonotonicClock() if shared else SimulatedClock()
             providers = shared or build_providers(cfg, clock)
             session = VoiceSession(cfg, providers, calendar, clock, out)
@@ -127,10 +136,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if session is not None:
                 await session.aclose()  # stop any in-flight sender before closing the socket
             await _reject(ws, out, v)
-        except (WebSocketDisconnect, RuntimeError) as exc:
-            log_kv(log, logging.INFO, "ws_closed", error=type(exc).__name__)
+        except WebSocketDisconnect:
+            log_kv(log, logging.INFO, "ws_closed")
+        except RuntimeError as exc:  # e.g. send after close; anything else is worth a warning
+            log_kv(log, logging.WARNING, "ws_runtime_error", error=type(exc).__name__)
         finally:
-            active["n"] -= 1
+            if counted_pre:
+                active["pre"] -= 1
+            if counted_active:
+                active["n"] -= 1
             if session is not None:
                 await session.aclose()
 
@@ -159,7 +173,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
 async def _read_capped(request: Request, limit: int) -> bytes | None:
     declared = request.headers.get("content-length")
-    if declared is not None and (not declared.isdigit() or int(declared) > limit):
+    if declared is not None and (
+        not (declared.isascii() and declared.isdigit()) or int(declared) > limit
+    ):
         return None
     buf = bytearray()
     async for chunk in request.stream():

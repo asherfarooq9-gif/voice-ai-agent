@@ -298,3 +298,17 @@ def test_accept_failure_does_not_leak_session_slot() -> None:
         time.sleep(0.2)
         assert c.get("/healthz").json()["active_sessions"] == 0
         connect_started(c)
+
+
+def test_unauthenticated_sockets_cannot_starve_real_sessions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("voice_agent.app.START_TIMEOUT_S", 2.0)
+    with app_client(max_sessions=2, ws_auth_token="tok") as c:
+        idle = [
+            _OPEN.enter_context(c.websocket_connect("/ws/voice")) for _ in range(2)
+        ]  # connected, silent
+        assert len(idle) == 2
+        with pytest.raises(WebSocketDisconnect), c.websocket_connect("/ws/voice"):
+            pass  # handshake slots are full...
+        assert c.get("/healthz").json()["active_sessions"] == 0  # ...but no real session is blocked

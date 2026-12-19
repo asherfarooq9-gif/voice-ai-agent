@@ -63,13 +63,12 @@ class VoiceSession:
         self.sm = TurnStateMachine()
         self.endpointer = Endpointer()
         self.memory = ConversationMemory(SYSTEM_PROMPT, settings.memory_token_budget)
-        self.tools = ToolExecutor(calendar)
+        self.tools = ToolExecutor(calendar, settings.max_bookings_per_session)
         self.latency = LatencyTracker(clock)
         self.turn_no = 0
         self.interruptions = 0
         self._task: asyncio.Task[None] | None = None
         self._listen_started = 0.0
-        self._last_reply_complete = True  # was the previous reply fully played out?
 
     # ------------------------------------------------------------ public API
     @property
@@ -166,7 +165,8 @@ class VoiceSession:
         if ev.reason is EndReason.MAX_LENGTH:
             log_kv(log, logging.INFO, "utterance_truncated_at_max_length")
         self.latency.start("stt")
-        transcript = (await self._p.stt.transcribe(ev.audio)).strip()
+        async with asyncio.timeout(self._s.stage_timeout_s):
+            transcript = (await self._p.stt.transcribe(ev.audio)).strip()
         self.latency.stop("stt")
         transcript = transcript[: self._s.max_transcript_chars]
         log_kv(
@@ -184,7 +184,8 @@ class VoiceSession:
         self.memory.add(
             Message("user", wrap_caller_speech(transcript, self._s.max_transcript_chars))
         )
-        reply = await self._think(transcript, readback_heard=self._last_reply_complete)
+        async with asyncio.timeout(self._s.stage_timeout_s):
+            reply = await self._think(transcript)
         if not reply.strip():
             await self._finish_silently()
             return
@@ -195,7 +196,7 @@ class VoiceSession:
         self.sm.fire(Event.NO_RESPONSE)
         await self._emit_state()
 
-    async def _think(self, transcript: str, readback_heard: bool) -> str:
+    async def _think(self, transcript: str) -> str:
         """LLM loop. Tool calls run synchronously so cancellation is safe around writes."""
         for _ in range(self._s.max_tool_rounds):
             text_parts: list[str] = []
@@ -219,13 +220,11 @@ class VoiceSession:
                     call,
                     turn_no=self.turn_no,
                     latest_utterance=transcript,
-                    readback_heard=readback_heard,
                 )
                 self.memory.add(Message("tool", result, tool_call_id=call.id))
         return "Sorry, I could not complete that request."
 
     async def _speak(self, reply: str) -> None:
-        self._last_reply_complete = False
         try:
             self.sm.fire(Event.RESPONSE_READY)
             await self._emit_state()
@@ -242,6 +241,6 @@ class VoiceSession:
             raise
         # No await between the last audio send and the state change: atomic on the loop.
         self.sm.fire(Event.TTS_DONE)
-        self._last_reply_complete = True
+        self.tools.mark_spoken(self.turn_no)
         await self._emit_state()
         await self._out.event({"type": "latency", **self.latency.report()})

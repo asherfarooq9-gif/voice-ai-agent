@@ -8,7 +8,7 @@ import pytest
 
 from voice_agent.calendar_db import Calendar
 from voice_agent.memory import ToolCall
-from voice_agent.tools import PENDING_TTL_TURNS, ToolExecutor, is_affirmation
+from voice_agent.tools import ToolExecutor, is_affirmation
 
 NOW = datetime(2026, 1, 5, 12, 0, tzinfo=UTC)
 PROPOSE: dict[str, Any] = {
@@ -25,8 +25,19 @@ def env() -> tuple[Calendar, ToolExecutor]:
     return cal, ToolExecutor(cal)
 
 
-def run(ex: ToolExecutor, name: str, args: dict[str, Any], turn: int, said: str = "") -> dict:
-    return json.loads(ex.execute(ToolCall("c", name, args), turn_no=turn, latest_utterance=said))
+def run(
+    ex: ToolExecutor,
+    name: str,
+    args: dict[str, Any],
+    turn: int,
+    said: str = "",
+    *,
+    spoken: bool = True,
+) -> dict:
+    out = json.loads(ex.execute(ToolCall("c", name, args), turn_no=turn, latest_utterance=said))
+    if spoken and name == "propose_booking":
+        ex.mark_spoken(turn)  # the read-back played to the end
+    return out
 
 
 @pytest.mark.parametrize(
@@ -94,11 +105,39 @@ def test_confirm_unknown_or_replayed_id_refused(env: tuple[Calendar, ToolExecuto
     assert run(ex, "confirm_booking", {"pending_id": pid}, 3, "yes")["status"] == "refused"
 
 
-def test_pending_expires(env: tuple[Calendar, ToolExecutor]) -> None:
+def test_yes_must_answer_the_readback_not_a_later_topic(
+    env: tuple[Calendar, ToolExecutor],
+) -> None:
+    cal, ex = env
+    pid = run(ex, "propose_booking", PROPOSE, turn=1)["pending_id"]
+    # caller said "no thanks" at turn 2 (no confirm attempted), then "okay" at turn 3
+    out = run(ex, "confirm_booking", {"pending_id": pid}, 3, "okay")
+    assert out["status"] == "refused"
+    assert cal.list_day("2026-03-10") == []
+
+
+def test_declined_proposal_is_withdrawn(env: tuple[Calendar, ToolExecutor]) -> None:
     _, ex = env
     pid = run(ex, "propose_booking", PROPOSE, turn=1)["pending_id"]
-    out = run(ex, "confirm_booking", {"pending_id": pid}, 2 + PENDING_TTL_TURNS, "yes")
-    assert out["status"] == "refused"
+    assert run(ex, "confirm_booking", {"pending_id": pid}, 2, "no thanks")["status"] == "refused"
+    assert run(ex, "confirm_booking", {"pending_id": pid}, 3, "yes")["status"] == "refused"
+
+
+def test_booking_cap_per_session() -> None:
+    cal = Calendar(":memory:", "America/New_York", now=lambda: NOW)
+    ex = ToolExecutor(cal, max_bookings=1)
+    pid = run(ex, "propose_booking", PROPOSE, turn=1)["pending_id"]
+    assert run(ex, "confirm_booking", {"pending_id": pid}, 2, "yes")["status"] == "booked"
+    again = run(ex, "propose_booking", {**PROPOSE, "start_local": "2026-03-10T11:00"}, turn=3)
+    assert again["status"] == "error" and "limit" in again["message"]
+
+
+def test_readback_uses_cleaned_text(env: tuple[Calendar, ToolExecutor]) -> None:
+    _, ex = env
+    out = run(ex, "propose_booking", {**PROPOSE, "title": "   "}, turn=1)
+    assert out["status"] == "error"
+    out = run(ex, "propose_booking", {**PROPOSE, "title": "A\x00B"}, turn=2)
+    assert out["summary"].startswith("AB for Sam")
 
 
 def test_new_proposal_invalidates_old(env: tuple[Calendar, ToolExecutor]) -> None:
@@ -150,20 +189,14 @@ def test_calendar_error_messages_pass_through(env: tuple[Calendar, ToolExecutor]
     assert out["status"] == "error" and "weekdays" in out["message"]
 
 
-def test_interrupted_readback_blocks_confirmation(env: tuple[Calendar, ToolExecutor]) -> None:
+def test_unheard_readback_blocks_confirmation(env: tuple[Calendar, ToolExecutor]) -> None:
     cal, ex = env
-    pid = run(ex, "propose_booking", PROPOSE, turn=1)["pending_id"]
-    out = json.loads(
-        ex.execute(
-            ToolCall("c", "confirm_booking", {"pending_id": pid}),
-            turn_no=2,
-            latest_utterance="yeah yeah okay",
-            readback_heard=False,
-        )
-    )
-    assert out["status"] == "refused" and "interrupted" in out["reason"]
+    pid = run(ex, "propose_booking", PROPOSE, turn=1, spoken=False)["pending_id"]
+    out = run(ex, "confirm_booking", {"pending_id": pid}, 2, "yeah yeah okay")
+    assert out["status"] == "refused" and "hear" in out["reason"]
     assert cal.list_day("2026-03-10") == []
-    assert run(ex, "confirm_booking", {"pending_id": pid}, 3, "yes")["status"] == "booked"
+    ex.mark_spoken(1)  # the read-back is repeated and completes
+    assert run(ex, "confirm_booking", {"pending_id": pid}, 2, "yes")["status"] == "booked"
 
 
 def test_unexpected_crash_is_masked(

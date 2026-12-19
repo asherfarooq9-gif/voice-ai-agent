@@ -16,13 +16,13 @@ import secrets
 from dataclasses import dataclass
 from typing import Any
 
-from voice_agent.calendar_db import Calendar, CalendarError, Slot
+from voice_agent.calendar_db import Calendar, CalendarError, Slot, clean_text
 from voice_agent.memory import ToolCall
 from voice_agent.privacy import log_kv
 
 log = logging.getLogger(__name__)
 
-PENDING_TTL_TURNS = 3
+MAX_BOOKINGS_PER_SESSION = 2
 MAX_STR = 80
 
 _YES = frozenset(
@@ -50,10 +50,16 @@ def is_affirmation(utterance: str) -> bool:
         return False
     if not all(w in _YES or w in _FILLER for w in words):
         return False
-    return any(w in _YES for w in words) or " ".join(words) in _PHRASES
+    joined = " ".join(words)
+    return any(w in _YES for w in words) or any(p in joined for p in _PHRASES)
 
 
-_PHRASES = frozenset({"go ahead", "that works", "sounds good", "book it", "do it", "that is right"})
+_PHRASES = frozenset(
+    {
+        "go ahead", "that works", "sounds good", "sounds great", "book it", "do it",
+        "that is right", "that's right", "thats right",
+    }
+)  # fmt: skip
 
 
 def _str_prop(desc: str) -> dict[str, Any]:
@@ -124,21 +130,22 @@ class Pending:
     title: str
     customer: str
     turn_no: int
+    heard: bool = False  # set once the read-back finished playing to the caller
 
 
 class ToolExecutor:
     """One per call session: holds the (single) pending proposal."""
 
-    def __init__(self, calendar: Calendar) -> None:
+    def __init__(self, calendar: Calendar, max_bookings: int = MAX_BOOKINGS_PER_SESSION) -> None:
         self._cal = calendar
+        self._max_bookings = max_bookings
+        self._booked = 0
         self._pending: dict[str, Pending] = {}
 
-    def execute(
-        self, call: ToolCall, *, turn_no: int, latest_utterance: str, readback_heard: bool = True
-    ) -> str:
+    def execute(self, call: ToolCall, *, turn_no: int, latest_utterance: str) -> str:
         try:
             args = self._validate(call)
-            result = self._dispatch(call.name, args, turn_no, latest_utterance, readback_heard)
+            result = self._dispatch(call.name, args, turn_no, latest_utterance)
         except CalendarError as exc:
             result = {"status": "error", "message": str(exc)}
         except ValueError as exc:
@@ -167,9 +174,7 @@ class ToolExecutor:
                 raise ValueError(f"{k} must be a short string")
         return dict(args)
 
-    def _dispatch(
-        self, name: str, a: dict[str, Any], turn_no: int, latest: str, heard: bool
-    ) -> dict[str, Any]:
+    def _dispatch(self, name: str, a: dict[str, Any], turn_no: int, latest: str) -> dict[str, Any]:
         if name == "check_availability":
             slot = self._cal.make_slot(a["start_local"], a["duration_min"], a.get("timezone"))
             clash = self._cal.check(slot)
@@ -178,32 +183,44 @@ class ToolExecutor:
             slot = self._cal.make_slot(a["start_local"], a["duration_min"], a.get("timezone"))
             if self._cal.check(slot):
                 return {"status": "error", "message": "that time is already taken"}
+            if self._booked >= self._max_bookings:
+                return {"status": "error", "message": "booking limit for this call reached"}
+            title = clean_text(a["title"], "title")  # read back exactly what will be stored
+            customer = clean_text(a["customer_name"], "customer name")
             pid = secrets.token_hex(4)
-            self._pending = {pid: Pending(slot, a["title"], a["customer_name"], turn_no)}
-            summary = f"{a['title']} for {a['customer_name']} on {self._cal.describe(slot)}"
+            self._pending = {pid: Pending(slot, title, customer, turn_no)}
+            summary = f"{title} for {customer} on {self._cal.describe(slot)}"
             return {"status": "awaiting_confirmation", "pending_id": pid, "summary": summary}
         if name == "confirm_booking":
-            return self._confirm(a["pending_id"], turn_no, latest, heard)
+            return self._confirm(a["pending_id"], turn_no, latest)
         day = self._cal.list_day(a["date"])
         times = [x.start_utc.astimezone(self._cal.business_zone).strftime("%H:%M") for x in day]
         return {"status": "ok", "booked_start_times": times}
 
-    def _confirm(self, pid: str, turn_no: int, latest: str, heard: bool) -> dict[str, Any]:
+    def mark_spoken(self, turn_no: int) -> None:
+        """Called when the reply of ``turn_no`` finished playing in full."""
+        for p in self._pending.values():
+            if p.turn_no == turn_no:
+                p.heard = True
+
+    def _confirm(self, pid: str, turn_no: int, latest: str) -> dict[str, Any]:
         p = self._pending.get(pid)
         if p is None:
             return {"status": "refused", "reason": "no such pending booking; propose first"}
         if turn_no <= p.turn_no:
             return {"status": "refused", "reason": "the caller has not yet answered the read-back"}
-        if turn_no - p.turn_no > PENDING_TTL_TURNS:
+        if turn_no != p.turn_no + 1:  # the yes must answer THIS read-back, not a later topic
             self._pending.clear()
             return {"status": "refused", "reason": "proposal expired; propose again"}
-        if not heard:
+        if not p.heard:
             return {
                 "status": "refused",
-                "reason": "the caller interrupted the read-back; read the details again first",
+                "reason": "the caller did not hear the full read-back; read the details again",
             }
         if not is_affirmation(latest):
+            self._pending.clear()  # a non-yes answer withdraws the proposal
             return {"status": "refused", "reason": "the caller did not clearly say yes"}
         self._pending.clear()  # single use, consumed before the write
         appt = self._cal.book(p.slot, p.title, p.customer)
+        self._booked += 1
         return {"status": "booked", "appointment_id": appt.id, "when": self._cal.describe(p.slot)}
