@@ -117,7 +117,7 @@ Hand-written energy + zero-crossing-rate detector on 20 ms frames (thresholds do
 - Twilio: only webhook signature verification exists; Media Streams (mu-law 8 kHz) are not bridged. Signatures have no replay protection (Twilio does not provide one).
 - "Yes" detection is a strict heuristic in English only. The token estimate is `chars/4`, not a tokenizer.
 - Single process, in-memory sessions, one SQLite file. No TLS (terminate it in a proxy), no per-user auth beyond a shared token.
-- Docker image/compose were written but **not built** (no daemon here).
+- Docker image/compose were written but **not built** (no daemon here); the base image is digest-pinned and CI actions are SHA-pinned.
 
 ## What I would do next
 
