@@ -1,6 +1,6 @@
 # Design decisions and trade-offs
 
-Plain-language reasons, written so the owner can explain them in an interview.
+Plain-language reasons for each design choice.
 
 1. **One 16 kHz mono PCM format, rejected at the door if different.** Resampling untrusted input hides bugs and makes VAD thresholds meaningless. The cost: clients must resample; wrong rates close the socket with 1003.
 2. **Hand-written energy + ZCR VAD instead of webrtcvad/Silero.** No native build or model download, fully testable with synthetic signals, 0.1% CPU. The cost: worse on real noise. Thresholds are documented constants, not tuned claims.
